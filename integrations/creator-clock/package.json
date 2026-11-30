@@ -1,0 +1,19 @@
+{
+  "name": "dsh-creator-clock",
+  "version": "1.0.0",
+  "description": "Compact local time in the DeepSeek Harness sidebar",
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js"
+  },
+  "dsh": {
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar",
+        "@deepseek-ai/dsh-client-ui-slots"
+      ],
+      "platform": "web"
+    }
+  }
+}
