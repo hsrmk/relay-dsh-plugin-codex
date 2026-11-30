@@ -151,7 +151,7 @@ async function handleDynamicTool(runtime, request, adapter, agent, sessionId) {
     // Current DSH tool executors accept batches. Detect that API before
     // dispatching: retrying a failed call in another format could run a
     // state-changing tool twice.
-    const result = typeof tools.selectExecutor === "function"
+    const execute = async () => typeof tools.selectExecutor === "function"
       ? (await tools.execute({
           calls: [{ type: "tool-call", id: callId, name: originalTool,
             arguments: typeof args === "string" ? args : JSON.stringify(args) }],
@@ -159,6 +159,14 @@ async function handleDynamicTool(runtime, request, adapter, agent, sessionId) {
           signal,
         })).results?.find(entry => entry.callId === callId)?.result
       : await tools.execute({ callId, name: originalTool, arguments: args, agent, signal });
+    // Codex server listeners may inherit the async context of the HMR
+    // transaction that started the plugin. A later model tool call is a new
+    // operation, not a nested reload. Leave only that stale context so DSH's
+    // own transaction queue and permission checks still apply.
+    const hmrContext = agent.ctx.get?.("hmr")?.executing;
+    const result = hmrContext?.getStore?.() === true && typeof hmrContext.exit === "function"
+      ? await hmrContext.exit(execute)
+      : await execute();
     if (!result) throw new Error(`DSH returned no result for ${originalTool}.`);
     signal.throwIfAborted();
     adapter.assertRequestOwnership(ownership, request);

@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { handleCodexServerRequest } from '../codex-tools.js'
 
 function setup(execute) {
@@ -35,6 +36,17 @@ test('does not retry a failed state-changing batch through the old API', async (
   await handleCodexServerRequest({ agents: { get: () => t.agent } }, t)
   assert.equal(count, 1)
   assert.deepEqual(t.responses, [['call-1', false, 'DSH tool request failed: executor failed']])
+})
+
+test('dispatches external model requests outside an inherited HMR transaction', async () => {
+  const executing = new AsyncLocalStorage()
+  const t = setup(async input => {
+    assert.equal(executing.getStore(), undefined)
+    return { results: [{ callId: input.calls[0].id, result: { content: [{ type: 'text', text: 'applied' }] } }] }
+  })
+  t.agent.ctx.get = name => name === 'hmr' ? { executing } : undefined
+  await executing.run(true, () => handleCodexServerRequest({ agents: { get: () => t.agent } }, t))
+  assert.deepEqual(t.responses, [['call-1', true, 'applied']])
 })
 
 test('current DSH activity results use the tool-role session format', async () => {
