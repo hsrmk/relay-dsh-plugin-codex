@@ -28,40 +28,67 @@ window.__ModuleLoader__.load({
       cursor: 'pointer',
     }
 
+    const storageKey = 'dsh-chat-focus-timer-v1'
+    const updateEvent = 'dsh-chat-focus-timer-update'
+
+    function readTimer() {
+      try {
+        const saved = JSON.parse(window.localStorage.getItem(storageKey) || 'null')
+        if (saved && Number.isFinite(saved.remaining) && saved.remaining >= 0 && saved.remaining <= duration &&
+            (saved.deadline === null || Number.isFinite(saved.deadline))) return saved
+      } catch {}
+      return { remaining: duration, deadline: null }
+    }
+
+    function saveTimer(next) {
+      try { window.localStorage.setItem(storageKey, JSON.stringify(next)) } catch {}
+      window.dispatchEvent(new Event(updateEvent))
+    }
+
     function FocusTimer() {
-      const [remaining, setRemaining] = useState(duration)
-      const [deadline, setDeadline] = useState(null)
-      const running = deadline !== null
+      const [timer, setTimer] = useState(readTimer)
+      const [now, setNow] = useState(Date.now)
+      const running = timer.deadline !== null
+      const remaining = running ? Math.max(0, timer.deadline - now) : timer.remaining
 
       useEffect(() => {
-        if (deadline === null) return
-
-        function update() {
-          const left = Math.max(0, deadline - Date.now())
-          setRemaining(left)
-          if (left === 0) setDeadline(null)
+        function sync(event) {
+          if (event.type !== 'storage' || event.key === storageKey || event.key === null) setTimer(readTimer())
         }
+        window.addEventListener(updateEvent, sync)
+        window.addEventListener('storage', sync)
+        return () => {
+          window.removeEventListener(updateEvent, sync)
+          window.removeEventListener('storage', sync)
+        }
+      }, [])
 
-        const interval = setInterval(update, 200)
+      useEffect(() => {
+        if (!running) return
+        function update() {
+          const current = Date.now()
+          setNow(current)
+          if (current >= timer.deadline) saveTimer({ remaining: 0, deadline: null })
+        }
         update()
+        const interval = setInterval(update, 200)
         return () => clearInterval(interval)
-      }, [deadline])
+      }, [timer.deadline])
 
       function toggle() {
-        if (running) {
-          setRemaining(Math.max(0, deadline - Date.now()))
-          setDeadline(null)
-          return
+        const current = readTimer()
+        const time = Date.now()
+        if (current.deadline !== null) {
+          saveTimer({ remaining: Math.max(0, current.deadline - time), deadline: null })
+        } else {
+          const left = current.remaining || duration
+          setNow(time)
+          saveTimer({ remaining: left, deadline: time + left })
         }
-
-        const left = remaining || duration
-        setRemaining(left)
-        setDeadline(Date.now() + left)
       }
 
       function reset() {
-        setDeadline(null)
-        setRemaining(duration)
+        saveTimer({ remaining: duration, deadline: null })
       }
 
       const seconds = Math.ceil(remaining / 1000)
