@@ -1,0 +1,3 @@
+- insert:
+    - id: creator-install-probe
+      name: dsh-creator-install-probe

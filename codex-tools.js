@@ -114,6 +114,12 @@ export async function handleCodexServerRequest(ctx, { adapter, runtime, request 
     }
     runtime.rejectRequest(request.id, new Error(`Unsupported Codex interaction ${request.method}`));
   } catch (error) {
+    if ((request.method === "item/tool/call" || request.method === "item/dynamicTool/call")
+      && error?.code !== "CODEX_STALE_APPROVAL" && error?.name !== "AbortError") {
+      runtime.respondDynamicTool(request.id, false,
+        `DSH tool request failed: ${error instanceof Error ? error.message : String(error)}`);
+      return;
+    }
     runtime.rejectRequest(request.id, error);
   }
 }
@@ -139,13 +145,21 @@ async function handleDynamicTool(runtime, request, adapter, agent, sessionId) {
     const signal = adapter.signalForInteractionThread(request.params?.threadId)
       ?? request.signal ?? new AbortController().signal;
     signal.throwIfAborted();
-    const result = await agent.ctx.tools.execute({
-      callId: `codex:${request.id}`,
-      name: originalTool,
-      arguments: requestedArguments(request.params),
-      agent,
-      signal,
-    });
+    const tools = agent.ctx.tools;
+    const callId = `codex:${request.id}`;
+    const args = requestedArguments(request.params);
+    // Current DSH tool executors accept batches. Detect that API before
+    // dispatching: retrying a failed call in another format could run a
+    // state-changing tool twice.
+    const result = typeof tools.selectExecutor === "function"
+      ? (await tools.execute({
+          calls: [{ type: "tool-call", id: callId, name: originalTool,
+            arguments: typeof args === "string" ? args : JSON.stringify(args) }],
+          agent,
+          signal,
+        })).results?.find(entry => entry.callId === callId)?.result
+      : await tools.execute({ callId, name: originalTool, arguments: args, agent, signal });
+    if (!result) throw new Error(`DSH returned no result for ${originalTool}.`);
     signal.throwIfAborted();
     adapter.assertRequestOwnership(ownership, request);
     runtime.respondDynamicTool(request.id, !result.isError, toolResultText(result));

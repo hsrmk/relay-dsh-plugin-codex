@@ -1,4 +1,4 @@
-import { sessionEvents, toolCallId as ToolCallId } from "./dsh-compat.mjs";
+import { activityToolResultMessage, sessionEvents, toolCallId as ToolCallId } from "./dsh-compat.mjs";
 import { homedir } from "node:os";
 import { basename, resolve } from "node:path";
 
@@ -954,15 +954,8 @@ export class CodexDshAdapter extends LlmAdapter {
       const callId = ToolCallId(`relay-codex:${JSON.stringify([threadId, turnId, id])}`);
       agent.session.append("tool/result", {
         ...state.location,
-        message: createMessage({
-          role: "user",
-          source: { kind: "tool", callId },
-          content: [{
-            type: "tool-result", toolCallId: callId,
-            content: [{ type: "text", text: payload.activity.output ?? payload.activity.title }],
-            isError: payload.activity.status === "error",
-          }],
-        }),
+        message: activityToolResultMessage(agent, callId,
+          payload.activity.output ?? payload.activity.title, payload.activity.status === "error"),
         meta: { codexActivity: payload },
       }, { surfaceOp: "append" });
       state.completedActivities.add(id);

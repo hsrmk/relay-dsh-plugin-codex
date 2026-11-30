@@ -8,6 +8,20 @@ export function toolCallId(value) {
   return create(value);
 }
 
+// Recent session formats require a tool-role message; older hosts use a
+// user-role envelope containing a tool-result block. Select before writing.
+export function activityToolResultMessage(agent, callId, text, isError) {
+  const modern = typeof agent?.ctx?.tools?.selectExecutor === 'function';
+  const makeToolResult = Reflect.get(llm, 'createToolResultMessage');
+  if (modern && typeof makeToolResult === 'function') {
+    return makeToolResult({ callId, content: [{ type: 'text', text }], isError });
+  }
+  return llm.createMessage({
+    role: 'user', source: { kind: 'tool', callId },
+    content: [{ type: 'tool-result', toolCallId: callId, content: [{ type: 'text', text }], isError }],
+  });
+}
+
 // DSH alpha.3 exposed an immutable `events` snapshot. rc.1 replaced that
 // accessor with `snapshotEvents()` and branded `seq`. Keep all runtime
 // branching at this boundary so the same Relay artifact works on both hosts.
