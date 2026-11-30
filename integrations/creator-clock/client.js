@@ -1,7 +1,9 @@
-import { createElement, useEffect, useState } from 'react'
+window.__ModuleLoader__.load({
+  id: 'dsh-creator-clock',
+  factory(require) {
+const { createElement, useEffect, useState } = require('react')
 
-export const name = 'dsh-creator-clock'
-export const inject = ['slots']
+const name = 'dsh-creator-clock'
 
 const slot = 'sidebar.footer.action'
 const wideTime = new Intl.DateTimeFormat(undefined, {
@@ -43,12 +45,16 @@ function SidebarClock({ wide }) {
       whiteSpace: 'nowrap',
       opacity: 0.75,
     },
-  }, wide ? localTime : narrowTime.format(now))
+  }, `Time: ${wide ? localTime : narrowTime.format(now)}`)
 }
 
-export function apply(ctx) {
+function apply(ctx) {
   ctx.slots.inject(slot, () => ctx.slots.register({
     name: slot,
     id: name,
   }, SidebarClock))
 }
+
+return { inject: ['slots'], apply }
+  },
+})
