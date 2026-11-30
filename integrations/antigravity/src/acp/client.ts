@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LlmError } from '@deepseek-ai/dsh-llm';
@@ -89,12 +89,23 @@ export class AcpClient {
         throw aborted();
       }
       this.cwd = cwd;
+      const isAgy = /(?:^|\/)agy(?:\.exe)?$/.test(command);
+      const configDir = join(cwd, 'agy-config');
+      if (isAgy) {
+        const agentDir = join(configDir, 'agents', 'dsh-bridge');
+        await mkdir(agentDir, { recursive: true });
+        await writeFile(join(agentDir, 'agent.md'), [
+          '---', 'name: dsh-bridge', 'description: Harness tool bridge agent',
+          'excludeDefaultComponents: true', '---',
+          'Use only the tools supplied by the dsh-bridge MCP server to perform the task.',
+        ].join('\n'));
+      }
       this.child = this.runtime.spawn({
-        argv: [command, ...serverArgs(this.config, command)],
+        argv: [command, ...serverArgs(this.config, command), ...(isAgy ? ['--agent', 'dsh-bridge'] : [])],
         cwd: this.cwd,
         stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
         graceMs: this.config.disposeGraceMs,
-        env: { PYTHONUNBUFFERED: '1' },
+        env: { PYTHONUNBUFFERED: '1', ...(isAgy ? { GEMINI_CONFIG_DIR: configDir } : {}) },
       });
       this.processStarts++;
       const child = this.child;
