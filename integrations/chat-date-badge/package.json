@@ -1,0 +1,13 @@
+{
+  "name": "dsh-chat-date-badge",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Local date badge in the DSH chat composer",
+  "type": "module",
+  "exports": { ".": "./index.js", "./client": "./client.js" },
+  "files": ["index.js", "client.js", "cordis.patch.yml"],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web", "immediately": true, "inject": ["@deepseek-ai/dsh-client-ui-conversation"] }
+  }
+}
