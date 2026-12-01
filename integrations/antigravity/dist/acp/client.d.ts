@@ -1,6 +1,11 @@
 import { type InitializeResponse, type NewSessionResponse, type SessionNotification, type PromptResponse, type McpServer, type RequestPermissionRequest, type RequestPermissionResponse } from '@agentclientprotocol/sdk';
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess';
 import type { Config } from '../config.js';
+interface BridgeConfig {
+    url: string;
+    authorization: string;
+    tools: string[];
+}
 /** One process per adapter, serialized by the adapter. No credentials or history are persisted here. */
 export declare class AcpClient {
     readonly config: Config;
@@ -13,6 +18,8 @@ export declare class AcpClient {
     private sessionCount;
     private unusedSession?;
     private disposed;
+    private bridgeConfig?;
+    private agyProcess;
     initializeResult?: InitializeResponse;
     processStarts: number;
     authentications: number;
@@ -20,6 +27,8 @@ export declare class AcpClient {
     onPermission?: (request: RequestPermissionRequest) => void | RequestPermissionResponse;
     constructor(config: Config, runtime: SubprocessRuntime, notify?: (message: string) => void);
     get connected(): boolean;
+    get usesWorkspaceBridge(): boolean;
+    configureBridge(config: BridgeConfig): void;
     private bounded;
     start(signal?: AbortSignal): Promise<void>;
     login(signal?: AbortSignal): Promise<void>;
@@ -33,3 +42,4 @@ export declare class AcpClient {
     reset(): Promise<void>;
     dispose(): Promise<void>;
 }
+export {};

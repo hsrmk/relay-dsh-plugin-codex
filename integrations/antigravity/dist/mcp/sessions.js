@@ -25,6 +25,7 @@ const unavailable = () => ({
         { type: 'text', text: 'The DSH tool round trip was cancelled. No result is available.' },
     ],
 });
+const canUseSessionMcp = (command) => !!command && !/(?:^|\/)agy(?:\.exe)?$/.test(command);
 /** Active turns own separate ACP processes, avoiding subagent deadlocks.
  * Completed processes can stay ready; every independent turn gets a fresh ACP session.
  */
@@ -83,7 +84,11 @@ export class ToolSessions {
         return undefined;
     }
     takeClient() {
-        const client = this.borrowReadyClient() ?? new AcpClient(this.config, this.runtime, this.notify);
+        // agy discovers workspace MCP tools when the process starts, so a process
+        // that predates this turn cannot safely inherit its bridge catalog.
+        const canBorrow = canUseSessionMcp(this.config.command);
+        const client = (canBorrow ? this.borrowReadyClient() : undefined) ??
+            new AcpClient(this.config, this.runtime, this.notify);
         this.borrowedClients.delete(client); // An active Binding takes ownership synchronously.
         return client;
     }
@@ -203,10 +208,16 @@ export class ToolSessions {
         this.bindings.set(key, b);
         this.watch(b, o.signal);
         try {
+            const descriptor = await b.bridge.start();
+            if (!canUseSessionMcp(this.config.command))
+                client.configureBridge({
+                    url: descriptor.url,
+                    authorization: descriptor.headers[0].value,
+                    tools: b.bridge.tools.map((tool) => tool.mcpName),
+                });
             await client.start(b.controller.signal);
             if (this.config.command && !/(?:^|\/)agy(?:\.exe)?$/.test(this.config.command) && !client.initializeResult?.agentCapabilities?.mcpCapabilities?.http)
                 throw acpError('ACP server does not advertise HTTP MCP support.', 'ACP_MCP_UNSUPPORTED');
-            const descriptor = await b.bridge.start();
             const session = await client.newSession(b.controller.signal, true, [descriptor]);
             b.sessionId = session.sessionId;
             await client.selectModel(session, o.model, b.controller.signal);
@@ -412,7 +423,7 @@ export class ToolSessions {
                 }
                 finally {
                     try {
-                        if (reusable && bridgeClosed)
+                        if (reusable && bridgeClosed && !b.client.usesWorkspaceBridge)
                             await this.keepClient(b.client);
                         else
                             await b.client.dispose();

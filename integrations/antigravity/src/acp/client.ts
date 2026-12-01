@@ -20,6 +20,12 @@ import { disposeProcess, resolveCommand, serverArgs } from './process.js';
 import { aborted, acpError, classify } from './errors.js';
 import { modelOption, selectValues } from '../models.js';
 
+interface BridgeConfig {
+  url: string;
+  authorization: string;
+  tools: string[];
+}
+
 /** One process per adapter, serialized by the adapter. No credentials or history are persisted here. */
 export class AcpClient {
   private connection?: ClientConnection;
@@ -29,6 +35,8 @@ export class AcpClient {
   private sessionCount = 0;
   private unusedSession?: NewSessionResponse;
   private disposed = false;
+  private bridgeConfig?: BridgeConfig;
+  private agyProcess = false;
   initializeResult?: InitializeResponse;
   processStarts = 0;
   authentications = 0;
@@ -41,6 +49,14 @@ export class AcpClient {
   ) {}
   get connected(): boolean {
     return !!this.connection && !this.connection.signal.aborted;
+  }
+  get usesWorkspaceBridge(): boolean {
+    return this.agyProcess && !!this.bridgeConfig;
+  }
+  configureBridge(config: BridgeConfig): void {
+    if (this.child || this.connection || this.bridgeConfig)
+      throw acpError('ACP bridge must be configured before starting a fresh process.', 'ACP_BRIDGE_STATE');
+    this.bridgeConfig = config;
   }
 
   private async bounded<T>(
@@ -90,22 +106,35 @@ export class AcpClient {
       }
       this.cwd = cwd;
       const isAgy = /(?:^|\/)agy(?:\.exe)?$/.test(command);
-      const configDir = join(cwd, 'agy-config');
+      this.agyProcess = isAgy;
       if (isAgy) {
-        const agentDir = join(configDir, 'agents', 'dsh-bridge');
+        const agentDir = join(cwd, '.agents', 'agents');
         await mkdir(agentDir, { recursive: true });
-        await writeFile(join(agentDir, 'agent.md'), [
+        await writeFile(join(agentDir, 'dsh-bridge.md'), [
           '---', 'name: dsh-bridge', 'description: Harness tool bridge agent',
-          'excludeDefaultComponents: true', '---',
+          'excludeDefaultComponents: true', 'inheritMcp: true', '---',
           'Use only the tools supplied by the dsh-bridge MCP server to perform the task.',
         ].join('\n'));
+        if (this.bridgeConfig) {
+          const bridge = this.bridgeConfig;
+          await writeFile(join(cwd, '.agents', 'mcp_config.json'), JSON.stringify({
+            mcpServers: {
+              'dsh-bridge': {
+                serverUrl: bridge.url,
+                headers: { Authorization: bridge.authorization },
+                tools: Object.fromEntries(bridge.tools.map((name) => [name, { eager: true }])),
+                timeoutSeconds: Math.ceil(this.config.toolTimeoutMs / 1000),
+              },
+            },
+          }));
+        }
       }
       this.child = this.runtime.spawn({
         argv: [command, ...serverArgs(this.config, command), ...(isAgy ? ['--agent', 'dsh-bridge'] : [])],
         cwd: this.cwd,
         stdio: { stdin: 'pipe', stdout: 'pipe', stderr: 'pipe' },
         graceMs: this.config.disposeGraceMs,
-        env: { PYTHONUNBUFFERED: '1', ...(isAgy ? { GEMINI_CONFIG_DIR: configDir } : {}) },
+        env: { PYTHONUNBUFFERED: '1' },
       });
       this.processStarts++;
       const child = this.child;
@@ -291,6 +320,7 @@ export class AcpClient {
     this.initializeResult = undefined;
     this.unusedSession = undefined;
     this.sessionCount = 0;
+    this.agyProcess = false;
     this.stopping = (async () => {
       connection?.close();
       if (child) await disposeProcess(child, this.config.disposeGraceMs);

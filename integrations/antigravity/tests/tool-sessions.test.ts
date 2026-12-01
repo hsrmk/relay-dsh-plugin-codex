@@ -9,16 +9,21 @@ import {
   type ToolCallBlock,
 } from '@deepseek-ai/dsh-llm';
 import { fileURLToPath } from 'node:url';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { AntigravityAcpAdapter } from '../src/adapter.js';
 import { resolveConfig } from '../src/config.js';
 import { AcpClient } from '../src/acp/client.js';
 import type { AcpGenerateOptions as GenerateOptions } from '../src/request.js';
 const live: AntigravityAcpAdapter[] = [],
-  contexts: Context[] = [];
+  contexts: Context[] = [],
+  launchers: string[] = [];
 const SessionId = (id: string) => id as GenerateOptions['sessionId'];
 afterEach(async () => {
   await Promise.all(live.splice(0).map((a) => a.dispose()));
   await Promise.all(contexts.splice(0).map((c) => c.fiber.dispose()));
+  await Promise.all(launchers.splice(0).map((path) => rm(path, { recursive: true, force: true })));
 });
 function fixture(variant = 'bridge', extra = {}) {
   const ctx = new Context();
@@ -89,6 +94,33 @@ function answer(o: GenerateOptions, cs: StreamChunk[], isError = false): Generat
   };
 }
 describe('DSH tool round trips over ACP + MCP', () => {
+  it('starts agy with an isolated agent and an eager, per-turn DSH bridge', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-fake-agy-'));
+    launchers.push(root);
+    const command = join(root, 'agy');
+    const server = fileURLToPath(new URL('./fake-acp-server.mjs', import.meta.url));
+    await writeFile(command, `#!/bin/sh\nexec '${process.execPath}' '${server}' bridge\n`);
+    await chmod(command, 0o700);
+    const { adapter, options, runtime } = fixture('bridge', { command });
+    const spawn = vi.spyOn(runtime, 'spawn');
+    const first = await collect(adapter, options);
+    expect(calls(first)).toHaveLength(1);
+    const firstCwd = spawn.mock.calls[0]![0].cwd!;
+    const agent = await readFile(join(firstCwd, '.agents', 'agents', 'dsh-bridge.md'), 'utf8');
+    const mcp = JSON.parse(await readFile(join(firstCwd, '.agents', 'mcp_config.json'), 'utf8'));
+    expect(agent).toContain('excludeDefaultComponents: true');
+    expect(agent).toContain('inheritMcp: true');
+    expect(spawn.mock.calls[0]![0].argv).toContain('dsh-bridge');
+    const serverConfig = mcp.mcpServers['dsh-bridge'];
+    expect(serverConfig.serverUrl).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/);
+    expect(serverConfig.headers.Authorization).toMatch(/^Bearer [a-f0-9]{64}$/);
+    expect(Object.values(serverConfig.tools)).toEqual([{ eager: true }]);
+    await collect(adapter, answer(options, first));
+    const next = await collect(adapter, options);
+    expect(calls(next)).toHaveLength(1);
+    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(spawn.mock.calls[1]![0].cwd).not.toBe(firstCwd);
+  });
   it.each(['off', 'medium'])(
     'preserves a tool round trip with host reasoning effort %s',
     async (effort) => {
