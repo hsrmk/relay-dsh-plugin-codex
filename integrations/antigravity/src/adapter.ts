@@ -13,7 +13,7 @@ import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess';
 import { AcpClient } from './acp/client.js';
 import { EventMapper, finishReason } from './acp/events.js';
 import { aborted, acpError, classify } from './acp/errors.js';
-import { modelCatalog } from './models.js';
+import { groupCatalog, groupReasoning, modelCatalog, selectVariant } from './models.js';
 import { buildPrompt } from './prompt.js';
 import type { Config } from './config.js';
 import { ToolSessions } from './mcp/sessions.js';
@@ -24,10 +24,9 @@ import type { AcpGenerateOptions as GenerateOptions } from './request.js';
  * before a request carrying a `reasoningEffort` is accepted; without it the
  * host throws UNSUPPORTED_REASONING_EFFORT for any effort, including `off`.
  *
- * Antigravity encodes the thinking level into the model ID suffix
- * (`-low` / `-medium` / `-high`) and this adapter never consumes
- * `options.reasoningEffort`, so a full host-neutral effort list is declared
- * purely to satisfy the host contract. See
+ * For models without distinct effort variants we retain host-neutral metadata
+ * for compatibility. Discovered variant groups expose only their real levels.
+ * See
  * https://github.com/dannndouglas/dsh-antigravity-acp/issues/1
  */
 const REASONING_META = {
@@ -53,6 +52,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
   private warnedTools = false;
   private catalog: { id: string; name: string }[] = [];
   private catalogUpdated = 0;
+  private refresh?: Promise<void>;
   constructor(
     readonly config: Config,
     private runtime: SubprocessRuntime,
@@ -94,11 +94,9 @@ export class AntigravityAcpAdapter extends LlmAdapter {
       if (onAbort) signal?.removeEventListener('abort', onAbort);
     }
   }
-  async listModels(provider: string): Promise<readonly LlmModelInfo[]> {
+  private async refreshCatalog(): Promise<void> {
     const release = await this.acquire(this.lifetime.signal);
     try {
-      let failure: ReturnType<typeof classify> | undefined;
-      if (Date.now() - this.catalogUpdated >= 60000) {
         try {
           const command = await resolveCommand(this.config, this.runtime, this.lifetime.signal);
           if (/(?:^|\/)agy(?:\.exe)?$/.test(command)) {
@@ -117,12 +115,26 @@ export class AntigravityAcpAdapter extends LlmAdapter {
           this.catalogUpdated = Date.now();
         } catch (error) {
           await this.client.reset();
-          failure = classify(error);
-          this.warn(failure.message);
+          throw classify(error);
         }
+    } finally {
+      release();
+    }
+  }
+  async listModels(provider: string): Promise<readonly LlmModelInfo[]> {
+      let failure: ReturnType<typeof classify> | undefined;
+      if (Date.now() - this.catalogUpdated >= 60000 && !this.refresh) {
+        const pending = this.refreshCatalog();
+        this.refresh = pending;
+        void pending.then(() => { if (this.refresh === pending) this.refresh = undefined; }, () => { if (this.refresh === pending) this.refresh = undefined; });
       }
+      if (this.refresh) {
+        if (this.catalog.length) void this.refresh.catch(error => this.warn(classify(error).message));
+        else try { await this.refresh; } catch (error) { failure = classify(error); this.warn(failure.message); }
+      }
+      const grouped = groupCatalog(this.catalog);
       const entries = new Map(
-        [...this.catalog, ...this.config.models.map((id) => ({ id, name: id }))].map((m) => [
+        [...grouped.entries, ...this.config.models.map((id) => ({ id, name: id }))].map((m) => [
           m.id,
           { ...m, description: 'Official ACP backend with DSH tools through MCP' },
         ]),
@@ -150,11 +162,8 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         ...m,
         provider,
         inputModalities: ['text'],
-        reasoning: REASONING_META,
+        reasoning: grouped.groups.has(m.id) ? groupReasoning(grouped.groups.get(m.id)!) : REASONING_META,
       }));
-    } finally {
-      release();
-    }
   }
   async resolveModel(
     provider: string,
@@ -163,20 +172,21 @@ export class AntigravityAcpAdapter extends LlmAdapter {
   ): Promise<LlmResolvedModelInfo> {
     if (signal?.aborted) throw aborted();
     const target = model === SERVER_DEFAULT ? this.config.defaultModel : model;
+    const group = groupCatalog(this.catalog).groups.get(model);
     return {
       provider,
       id: model,
       name:
         model === SERVER_DEFAULT
           ? 'Server default'
-          : (this.catalog.find((m) => m.id === model)?.name ?? model),
+          : (group?.name ?? this.catalog.find((m) => m.id === model)?.name ?? model),
       inputModalities: ['text'],
       // The usable window is bounded by the per-request prompt budget, not the
       // model, so DSH compaction must run before history outgrows that budget.
       context: {
         contextWindow: this.config.contextWindows[target] ?? this.config.contextWindow,
       },
-      reasoning: REASONING_META,
+      reasoning: group ? groupReasoning(group) : REASONING_META,
     };
   }
   diagnostics() {
@@ -190,6 +200,8 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     };
   }
   async *stream(options: GenerateOptions): AsyncIterable<StreamChunk> {
+    const group = groupCatalog(this.catalog).groups.get(options.model);
+    if (group) options = { ...options, model: selectVariant(group, options.reasoningEffort) };
     options = {
       ...options,
       signal: options.signal

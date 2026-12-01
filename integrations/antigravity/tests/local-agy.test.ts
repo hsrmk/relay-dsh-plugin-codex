@@ -16,11 +16,14 @@ describe('local agy discovery', () => {
     try {
       await writeFile(command, '#!/bin/sh\nprintf "model-one-low\\tModel One (Low)\\nmodel-two-high\\tModel Two (High)\\n"\n');
       await chmod(command, 0o755);
-      expect((await adapter.listModels('antigravity-acp')).map(m => m.id)).toEqual(['model-one-low', 'model-two-high', 'server-default']);
+      expect((await adapter.listModels('antigravity-acp')).map(m => m.id)).toEqual(['model-one', 'model-two', 'server-default']);
       await writeFile(command, '#!/bin/sh\nexit 1\n');
       (adapter as unknown as { catalogUpdated: number }).catalogUpdated = 0;
-      expect((await adapter.listModels('antigravity-acp')).map(m => m.id)).toEqual(['model-one-low', 'model-two-high', 'server-default']);
+      expect((await adapter.listModels('antigravity-acp')).map(m => m.id)).toEqual(['model-one', 'model-two', 'server-default']);
+      await (adapter as unknown as { refresh?: Promise<void> }).refresh?.catch(() => {});
       await writeFile(command, '#!/bin/sh\nprintf "model-new-high\\tModel New\\n"\n');
+      await adapter.listModels('antigravity-acp');
+      await (adapter as unknown as { refresh?: Promise<void> }).refresh;
       expect((await adapter.listModels('antigravity-acp')).map(m => m.id)).toEqual(['model-new-high', 'server-default']);
     } finally {
       await adapter.dispose(); await ctx.fiber.dispose(); await rm(dir, { recursive: true, force: true });

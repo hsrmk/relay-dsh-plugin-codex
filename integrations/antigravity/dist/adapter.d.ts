@@ -18,6 +18,7 @@ export declare class AntigravityAcpAdapter extends LlmAdapter {
     private warnedTools;
     private catalog;
     private catalogUpdated;
+    private refresh?;
     constructor(config: Config, runtime: SubprocessRuntime, warn?: (message: string) => void);
     get client(): AcpClient;
     providerInfo(provider: string): {
@@ -25,6 +26,7 @@ export declare class AntigravityAcpAdapter extends LlmAdapter {
         name: string;
     };
     private acquire;
+    private refreshCatalog;
     listModels(provider: string): Promise<readonly LlmModelInfo[]>;
     resolveModel(provider: string, model: string, signal?: AbortSignal): Promise<LlmResolvedModelInfo>;
     diagnostics(): {

@@ -6,7 +6,7 @@ import { LlmAdapter, ReasoningEffortId, } from '@deepseek-ai/dsh-llm';
 import { AcpClient } from './acp/client.js';
 import { EventMapper, finishReason } from './acp/events.js';
 import { aborted, acpError, classify } from './acp/errors.js';
-import { modelCatalog } from './models.js';
+import { groupCatalog, groupReasoning, modelCatalog, selectVariant } from './models.js';
 import { buildPrompt } from './prompt.js';
 import { ToolSessions } from './mcp/sessions.js';
 /**
@@ -14,10 +14,9 @@ import { ToolSessions } from './mcp/sessions.js';
  * before a request carrying a `reasoningEffort` is accepted; without it the
  * host throws UNSUPPORTED_REASONING_EFFORT for any effort, including `off`.
  *
- * Antigravity encodes the thinking level into the model ID suffix
- * (`-low` / `-medium` / `-high`) and this adapter never consumes
- * `options.reasoningEffort`, so a full host-neutral effort list is declared
- * purely to satisfy the host contract. See
+ * For models without distinct effort variants we retain host-neutral metadata
+ * for compatibility. Discovered variant groups expose only their real levels.
+ * See
  * https://github.com/dannndouglas/dsh-antigravity-acp/issues/1
  */
 const REASONING_META = {
@@ -44,6 +43,7 @@ export class AntigravityAcpAdapter extends LlmAdapter {
     warnedTools = false;
     catalog = [];
     catalogUpdated = 0;
+    refresh;
     constructor(config, runtime, warn = () => { }) {
         super();
         this.config = config;
@@ -90,87 +90,107 @@ export class AntigravityAcpAdapter extends LlmAdapter {
                 signal?.removeEventListener('abort', onAbort);
         }
     }
-    async listModels(provider) {
+    async refreshCatalog() {
         const release = await this.acquire(this.lifetime.signal);
         try {
-            let failure;
-            if (Date.now() - this.catalogUpdated >= 60000) {
-                try {
-                    const command = await resolveCommand(this.config, this.runtime, this.lifetime.signal);
-                    if (/(?:^|\/)agy(?:\.exe)?$/.test(command)) {
-                        const { stdout } = await execFileAsync(command, ['models'], { timeout: this.config.requestTimeoutMs, signal: this.lifetime.signal });
-                        const discovered = stdout.split(/\r?\n/).map((line) => line.split('\t')).filter(([id, name]) => id && name).map(([id, name]) => ({ id: id, name: name }));
-                        if (!discovered.length)
-                            throw new Error('agy returned an empty model catalog');
-                        this.catalog = discovered;
-                    }
-                    else {
-                        this.catalog = modelCatalog(await this.client.newSession(this.lifetime.signal, false));
-                        if (this.config.toolPolicy === 'bridge' && this.catalog.length && this.client.initializeResult?.agentCapabilities?.mcpCapabilities?.http) {
-                            const ready = this.controlClient;
-                            this.controlClient = new AcpClient(this.config, this.runtime, this.warn);
-                            await this.tools.acceptReadyClient(ready);
-                        }
-                    }
-                    this.catalogUpdated = Date.now();
+            try {
+                const command = await resolveCommand(this.config, this.runtime, this.lifetime.signal);
+                if (/(?:^|\/)agy(?:\.exe)?$/.test(command)) {
+                    const { stdout } = await execFileAsync(command, ['models'], { timeout: this.config.requestTimeoutMs, signal: this.lifetime.signal });
+                    const discovered = stdout.split(/\r?\n/).map((line) => line.split('\t')).filter(([id, name]) => id && name).map(([id, name]) => ({ id: id, name: name }));
+                    if (!discovered.length)
+                        throw new Error('agy returned an empty model catalog');
+                    this.catalog = discovered;
                 }
-                catch (error) {
-                    await this.client.reset();
-                    failure = classify(error);
-                    this.warn(failure.message);
+                else {
+                    this.catalog = modelCatalog(await this.client.newSession(this.lifetime.signal, false));
+                    if (this.config.toolPolicy === 'bridge' && this.catalog.length && this.client.initializeResult?.agentCapabilities?.mcpCapabilities?.http) {
+                        const ready = this.controlClient;
+                        this.controlClient = new AcpClient(this.config, this.runtime, this.warn);
+                        await this.tools.acceptReadyClient(ready);
+                    }
                 }
+                this.catalogUpdated = Date.now();
             }
-            const entries = new Map([...this.catalog, ...this.config.models.map((id) => ({ id, name: id }))].map((m) => [
-                m.id,
-                { ...m, description: 'Official ACP backend with DSH tools through MCP' },
-            ]));
-            // Discovery itself never opens a browser. An unexpected failure is raised so
-            // the DSH model picker shows it; a missing login keeps the stable
-            // server-default route, whose first message opens the official login.
-            if (!entries.size && failure && failure.code !== 'ACP_AUTH_REQUIRED')
-                throw failure;
-            entries.set(SERVER_DEFAULT, {
-                id: SERVER_DEFAULT,
-                ...(this.catalog.length
-                    ? {
-                        name: 'Server default',
-                        description: this.config.defaultModel
-                            ? `Uses the configured default model ${this.config.defaultModel}`
-                            : "Uses the official server's current default model",
-                    }
-                    : {
-                        name: 'Sign in to Antigravity',
-                        description: 'Send a message to open the official Google login; the model list appears afterwards',
-                    }),
-            });
-            return [...entries.values()].map((m) => ({
-                ...m,
-                provider,
-                inputModalities: ['text'],
-                reasoning: REASONING_META,
-            }));
+            catch (error) {
+                await this.client.reset();
+                throw classify(error);
+            }
         }
         finally {
             release();
         }
     }
+    async listModels(provider) {
+        let failure;
+        if (Date.now() - this.catalogUpdated >= 60000 && !this.refresh) {
+            const pending = this.refreshCatalog();
+            this.refresh = pending;
+            void pending.then(() => { if (this.refresh === pending)
+                this.refresh = undefined; }, () => { if (this.refresh === pending)
+                this.refresh = undefined; });
+        }
+        if (this.refresh) {
+            if (this.catalog.length)
+                void this.refresh.catch(error => this.warn(classify(error).message));
+            else
+                try {
+                    await this.refresh;
+                }
+                catch (error) {
+                    failure = classify(error);
+                    this.warn(failure.message);
+                }
+        }
+        const grouped = groupCatalog(this.catalog);
+        const entries = new Map([...grouped.entries, ...this.config.models.map((id) => ({ id, name: id }))].map((m) => [
+            m.id,
+            { ...m, description: 'Official ACP backend with DSH tools through MCP' },
+        ]));
+        // Discovery itself never opens a browser. An unexpected failure is raised so
+        // the DSH model picker shows it; a missing login keeps the stable
+        // server-default route, whose first message opens the official login.
+        if (!entries.size && failure && failure.code !== 'ACP_AUTH_REQUIRED')
+            throw failure;
+        entries.set(SERVER_DEFAULT, {
+            id: SERVER_DEFAULT,
+            ...(this.catalog.length
+                ? {
+                    name: 'Server default',
+                    description: this.config.defaultModel
+                        ? `Uses the configured default model ${this.config.defaultModel}`
+                        : "Uses the official server's current default model",
+                }
+                : {
+                    name: 'Sign in to Antigravity',
+                    description: 'Send a message to open the official Google login; the model list appears afterwards',
+                }),
+        });
+        return [...entries.values()].map((m) => ({
+            ...m,
+            provider,
+            inputModalities: ['text'],
+            reasoning: grouped.groups.has(m.id) ? groupReasoning(grouped.groups.get(m.id)) : REASONING_META,
+        }));
+    }
     async resolveModel(provider, model, signal) {
         if (signal?.aborted)
             throw aborted();
         const target = model === SERVER_DEFAULT ? this.config.defaultModel : model;
+        const group = groupCatalog(this.catalog).groups.get(model);
         return {
             provider,
             id: model,
             name: model === SERVER_DEFAULT
                 ? 'Server default'
-                : (this.catalog.find((m) => m.id === model)?.name ?? model),
+                : (group?.name ?? this.catalog.find((m) => m.id === model)?.name ?? model),
             inputModalities: ['text'],
             // The usable window is bounded by the per-request prompt budget, not the
             // model, so DSH compaction must run before history outgrows that budget.
             context: {
                 contextWindow: this.config.contextWindows[target] ?? this.config.contextWindow,
             },
-            reasoning: REASONING_META,
+            reasoning: group ? groupReasoning(group) : REASONING_META,
         };
     }
     diagnostics() {
@@ -184,6 +204,9 @@ export class AntigravityAcpAdapter extends LlmAdapter {
         };
     }
     async *stream(options) {
+        const group = groupCatalog(this.catalog).groups.get(options.model);
+        if (group)
+            options = { ...options, model: selectVariant(group, options.reasoningEffort) };
         options = {
             ...options,
             signal: options.signal
