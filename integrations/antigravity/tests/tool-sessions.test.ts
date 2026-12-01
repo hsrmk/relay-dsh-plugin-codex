@@ -373,12 +373,19 @@ describe('DSH tool round trips over ACP + MCP', () => {
     await new Promise((r) => setTimeout(r, 250));
     expect(adapter.diagnostics().activeToolSessions).toBe(0);
   });
-  it('refuses native agent tools without emitting an executable DSH call', async () => {
-    const { adapter, options } = fixture('bridge-native');
+  it('times out an unresolved native call without emitting an executable DSH call', async () => {
+    const { adapter, options } = fixture('bridge-native', { timeoutMs: 100 });
     await expect(collect(adapter, options)).rejects.toMatchObject({
-      code: 'ACP_NATIVE_TOOLS_UNSUPPORTED',
+      code: 'ACP_TIMEOUT',
     });
     expect(adapter.diagnostics().activeToolSessions).toBe(0);
+  });
+  it('denies a native permission and continues to the DSH bridge tool', async () => {
+    const { adapter, options } = fixture('bridge-native-recover');
+    const first = await collect(adapter, options);
+    expect(calls(first).map(call => call.name)).toEqual(['read_file']);
+    const done = await collect(adapter, answer(options, first));
+    expect(done.at(-1)).toMatchObject({ type: 'finish', reason: { kind: 'stop' } });
   });
   it('requires server HTTP MCP support before attempting a tool generation', async () => {
     const { adapter, options } = fixture('normal');

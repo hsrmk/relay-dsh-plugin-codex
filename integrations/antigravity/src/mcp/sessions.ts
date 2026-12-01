@@ -261,7 +261,7 @@ export class ToolSessions {
         const u = event.update;
         if (u.sessionUpdate === 'tool_call' || u.sessionUpdate === 'tool_call_update') {
           if (b.bridge.owns(u)) b.trustedAcpIds.add(u.toolCallId);
-          else if (!b.trustedAcpIds.has(u.toolCallId))
+          else if (!b.trustedAcpIds.has(u.toolCallId) && u.status === 'completed')
             this.fail(
               b,
               acpError(
@@ -282,13 +282,8 @@ export class ToolSessions {
           const allow = request.options.find((option) => option.kind === 'allow_once');
           if (allow) return { outcome: { outcome: 'selected', optionId: allow.optionId } };
         }
-        this.fail(
-          b,
-          acpError(
-            'Antigravity requested permission for a tool outside the DSH bridge.',
-            'ACP_NATIVE_TOOLS_UNSUPPORTED',
-          ),
-        );
+        // Deny the native operation and let the agent choose a DSH bridge
+        // tool on its next step. No native permission is ever granted here.
         return { outcome: { outcome: 'cancelled' } };
       };
       return b;

@@ -103,6 +103,16 @@ createInterface({ input: process.stdin }).on('line', async (line) => {
       });
       return;
     }
+    if (variant === 'bridge-native-recover') {
+      const toolCall = { toolCallId: 'native', title: 'Run native command', kind: 'execute', status: 'pending' };
+      update(sid, { sessionUpdate: 'tool_call', ...toolCall });
+      const reply = new Promise((resolve) => replies.set('native-permission', resolve));
+      send({ id: 'native-permission', method: 'session/request_permission', params: {
+        sessionId: sid, toolCall, options: [{ optionId: 'allow', kind: 'allow_once', name: 'Allow' }],
+      } });
+      if ((await reply).outcome.outcome !== 'cancelled') throw Error('Native tool was permitted');
+      update(sid, { sessionUpdate: 'tool_call_update', toolCallId: 'native', status: 'failed' });
+    }
     if (variant.startsWith('bridge') && bridges.get(sid)?.length) {
       const descriptor = bridges.get(sid)[0];
       const mcp = new Client({ name: 'fake-acp', version: '1' });
